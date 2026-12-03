@@ -1,427 +1,468 @@
+/* مشويات الباشا — منيو تفاعلي
+   كل حاجة هنا من غير أي مكتبات: رسم الأصناف، السلة، الأصوات، والحركات. */
 (function () {
-  'use strict';
+    'use strict';
 
-  var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var MENU = window.MENU || [];
-  var $ = function (s) { return document.querySelector(s); };
+    var MENU = window.MENU || [];
+    var WHATSAPP = window.WHATSAPP || '201007475474';
 
-  var WA_NUMBER = '201007475474';
-  var STORE = 'elbasha_cart_v1';
-  var REG = {};      /* key -> { name, size, price, label } */
-  var ORDER = [];    /* keys بترتيب المنيو */
-  var cart = {};     /* key -> qty */
-  var qtyEls = {};   /* key -> [elements] */
+    var state = { active: MENU.length ? MENU[0].id : '', cart: {} };
 
-  function esc(s) {
-    return String(s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
-  function num(v) { return '<span class="num" data-v="' + v + '">' + v + '</span>'; }
-  function parts(d) {
-    return '<ul class="parts">' + d.split(' + ').map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>';
-  }
+    /* ================= الأصوات (Web Audio، من غير ملفات) ================= */
 
-  /* ---------- registry & controls ---------- */
-  function mkKey(secId, name, size) { return [secId, name, size || ''].join('|'); }
-  function reg(k, name, size, price) {
-    if (!REG[k]) ORDER.push(k);
-    REG[k] = { name: name, size: size || '', price: price, label: size ? name + ' (' + size + ')' : name };
-  }
-  function addBtn(k) {
-    return '<button type="button" class="btn-add" data-act="inc" data-key="' + esc(k) + '">أضف</button>';
-  }
-  function qtyBox(k) { return '<div class="qty" data-key="' + esc(k) + '">' + addBtn(k) + '</div>'; }
-  function stepper(k, q) {
-    var ek = esc(k);
-    return '<div class="stepper"><button type="button" data-act="dec" data-key="' + ek + '" aria-label="إنقاص">−</button>' +
-      '<span>' + q + '</span>' +
-      '<button type="button" data-act="inc" data-key="' + ek + '" aria-label="زيادة">+</button></div>';
-  }
+    var Sound = (function () {
+        var ctx = null;
+        var muted = false;
 
-  /* ---------- render ---------- */
-  function card(sec, it, i) {
-    var h = '<article class="card reveal' + (it.featured ? ' featured' : '') + '" style="--d:' + ((i % 3) * 80) + 'ms">';
-    h += '<div><div class="name">' + esc(it.n) + '</div>';
-    if (it.badge) h += '<span class="badge">' + esc(it.badge) + '</span>';
-    h += '</div>';
-    if (it.d) {
-      if (it.dLabel) h += '<div class="desc-label">' + esc(it.dLabel) + '</div>';
-      h += it.d.indexOf(' + ') > -1 ? parts(it.d) : '<p class="desc">' + esc(it.d) + '</p>';
-    }
-    h += '<div class="foot">';
-    if (it.s) {
-      h += '<div class="sizes" style="--n:' + it.s.length + '" data-n="' + it.s.length + '">';
-      it.s.forEach(function (x) {
-        var k = mkKey(sec.id, it.n, x[0]);
-        reg(k, it.n, x[0], x[1]);
-        h += '<div class="size"><span class="lbl">' + esc(x[0]) + '</span><span class="val">' + num(x[1]) +
-          '<small>جنيه</small></span>' + qtyBox(k) + '</div>';
-      });
-      h += '</div>';
-    } else {
-      var k1 = mkKey(sec.id, it.n, '');
-      reg(k1, it.n, '', it.p);
-      h += '<div class="foot-row"><span class="val">' + num(it.p) + '<small>جنيه</small></span>' + qtyBox(k1) + '</div>';
-    }
-    return h + '</div></article>';
-  }
-
-  function rows(sec, items) {
-    return '<ul class="rows reveal">' + items.map(function (it) {
-      var k = mkKey(sec.id, it.n, '');
-      reg(k, it.n, '', it.p);
-      return '<li class="row"><span class="rn">' + esc(it.n) + '</span><span class="dots"></span><span class="val">' +
-        num(it.p) + '<small>جنيه</small></span>' + qtyBox(k) + '</li>';
-    }).join('') + '</ul>';
-  }
-
-  function render() {
-    var main = $('#menu'), track = $('#navTrack'), html = '', nav = '';
-    MENU.forEach(function (sec) {
-      nav += '<a class="chip" href="#' + sec.id + '" data-id="' + sec.id + '">' + esc(sec.title) + '</a>';
-      html += '<section class="sec" id="' + sec.id + '"><div class="sec-head reveal"><h2>' + esc(sec.title) + '</h2><span class="rule"></span>';
-      if (sec.note) html += '<p class="note">' + esc(sec.note) + '</p>';
-      html += '</div>';
-      sec.groups.forEach(function (g) {
-        html += '<div class="group">';
-        if (g.title) html += '<h3 class="reveal">' + esc(g.title) + '</h3>';
-        if (g.kind === 'rows') {
-          html += rows(sec, g.items);
-        } else {
-          var n = g.items.length, two = (n <= 2 || n === 4) ? ' two' : '';
-          html += '<div class="grid' + two + '">' + g.items.map(function (it, i) { return card(sec, it, i); }).join('') + '</div>';
+        function audio() {
+            if (muted) return null;
+            var Ctor = window.AudioContext || window.webkitAudioContext;
+            if (!Ctor) return null;
+            if (!ctx) {
+                try { ctx = new Ctor(); } catch (e) { return null; }
+            }
+            if (ctx.state === 'suspended') { ctx.resume(); }
+            return ctx;
         }
-        html += '</div>';
-      });
-      html += '</section>';
-    });
-    main.innerHTML = html;
-    track.innerHTML = nav;
-    document.querySelectorAll('.qty').forEach(function (el) {
-      var k = el.getAttribute('data-key');
-      (qtyEls[k] = qtyEls[k] || []).push(el);
-    });
-  }
 
-  /* ---------- cart state ---------- */
-  function save() { try { localStorage.setItem(STORE, JSON.stringify(cart)); } catch (e) { /* ignore */ } }
-  function load() {
-    try {
-      var o = JSON.parse(localStorage.getItem(STORE) || '{}');
-      Object.keys(o).forEach(function (k) {
-        var q = parseInt(o[k], 10);
-        if (REG[k] && q > 0) cart[k] = Math.min(99, q);
-      });
-    } catch (e) { /* ignore */ }
-  }
-  function totals() {
-    var c = 0, t = 0;
-    Object.keys(cart).forEach(function (k) { c += cart[k]; t += cart[k] * REG[k].price; });
-    return { c: c, t: t };
-  }
+        function tone(freq, to, dur, type, gain, delay) {
+            var a = audio();
+            if (!a) return;
+            var t0 = a.currentTime + (delay || 0);
+            var osc = a.createOscillator();
+            var g = a.createGain();
+            osc.type = type || 'sine';
+            osc.frequency.setValueAtTime(freq, t0);
+            if (to) { osc.frequency.exponentialRampToValueAtTime(to, t0 + dur); }
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(gain, t0 + 0.014);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+            osc.connect(g);
+            g.connect(a.destination);
+            osc.start(t0);
+            osc.stop(t0 + dur + 0.03);
+        }
 
-  function renderQty(k) {
-    var q = cart[k] || 0;
-    (qtyEls[k] || []).forEach(function (el) {
-      el.innerHTML = q ? stepper(k, q) : addBtn(k);
-      var host = el.closest('.card, .row');
-      if (host) host.classList.toggle('sel', !!host.querySelector('.stepper'));
-    });
-  }
+        function sizzle(dur, gain, freq, q, delay) {
+            var a = audio();
+            if (!a) return;
+            var t0 = a.currentTime + (delay || 0);
+            var frames = Math.max(1, Math.floor(a.sampleRate * dur));
+            var buffer = a.createBuffer(1, frames, a.sampleRate);
+            var data = buffer.getChannelData(0);
+            for (var i = 0; i < frames; i += 1) { data[i] = Math.random() * 2 - 1; }
+            var src = a.createBufferSource();
+            src.buffer = buffer;
+            var filter = a.createBiquadFilter();
+            filter.type = 'bandpass';
+            filter.frequency.setValueAtTime(freq, t0);
+            filter.frequency.exponentialRampToValueAtTime(Math.max(200, freq * 0.55), t0 + dur);
+            filter.Q.value = q || 1.1;
+            var g = a.createGain();
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(gain, t0 + 0.01);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+            src.connect(filter);
+            filter.connect(g);
+            g.connect(a.destination);
+            src.start(t0);
+            src.stop(t0 + dur + 0.02);
+        }
 
-  var bar = $('#cartbar'), drawer = $('#drawer'), lastFocus = null;
+        return {
+            isMuted: function () { return muted; },
+            setMuted: function (v) { muted = !!v; if (!muted) { audio(); } },
+            add: function () { sizzle(0.17, 0.05, 2600, 1.3, 0); tone(660, 990, 0.1, 'triangle', 0.05, 0); },
+            remove: function () { tone(520, 300, 0.11, 'triangle', 0.04, 0); sizzle(0.08, 0.02, 1200, 1, 0); },
+            tab: function () { sizzle(0.07, 0.022, 1500, 0.7, 0); tone(392, 494, 0.07, 'sine', 0.022, 0); },
+            order: function () {
+                tone(523.25, null, 0.17, 'sine', 0.05, 0);
+                tone(659.25, null, 0.17, 'sine', 0.045, 0.085);
+                tone(783.99, null, 0.24, 'sine', 0.04, 0.17);
+                sizzle(0.24, 0.018, 3200, 0.8, 0.02);
+            }
+        };
+    })();
 
-  function bump() {
-    bar.classList.remove('bump'); void bar.offsetWidth; bar.classList.add('bump');
-  }
+    /* ================= أدوات ================= */
 
-  function renderLines() {
-    var ul = $('#lines'), html = '';
-    ORDER.forEach(function (k) {
-      var q = cart[k]; if (!q) return;
-      var r = REG[k], ek = esc(k);
-      html += '<li class="line"><div class="l-top"><span class="l-name">' + esc(r.name) + '</span>' +
-        (r.size ? '<span class="l-size">' + esc(r.size) + '</span>' : '') +
-        '<button type="button" class="l-rm" data-act="rm" data-key="' + ek + '">حذف</button></div>' +
-        '<div class="l-bot">' + stepper(k, q) + '<span class="l-total">' + (q * r.price) + '<small>جنيه</small></span></div></li>';
-    });
-    ul.innerHTML = html;
-    var empty = !html;
-    $('#emptyMsg').hidden = !empty;
-    $('#orderForm').hidden = empty;
-  }
+    function $(id) { return document.getElementById(id); }
+    function fmt(n) { return Number(n).toLocaleString('en-US'); }
 
-  function refresh() {
-    var tt = totals();
-    $('#cbCount').textContent = tt.c;
-    $('#cbTotal').textContent = tt.t;
-    $('#dTotal').textContent = tt.t;
-    bar.classList.toggle('show', tt.c > 0);
-    document.body.classList.toggle('has-cart', tt.c > 0);
-    $('#sendWa').disabled = !tt.c;
-    renderLines();
-  }
-
-  function setQty(k, q) {
-    if (!REG[k]) return;
-    var prev = cart[k] || 0;
-    q = Math.max(0, Math.min(99, q));
-    if (q) cart[k] = q; else delete cart[k];
-    save();
-    renderQty(k);
-    refresh();
-    if (q > prev) bump();
-  }
-
-  document.addEventListener('click', function (e) {
-    var b = e.target.closest ? e.target.closest('[data-act]') : null;
-    if (!b) return;
-    var k = b.getAttribute('data-key'), act = b.getAttribute('data-act');
-    if (act === 'inc') setQty(k, (cart[k] || 0) + 1);
-    else if (act === 'dec') setQty(k, (cart[k] || 0) - 1);
-    else if (act === 'rm') setQty(k, 0);
-  });
-
-  /* ---------- drawer ---------- */
-  function openDrawer() {
-    lastFocus = document.activeElement;
-    drawer.classList.add('open');
-    drawer.setAttribute('aria-hidden', 'false');
-    document.body.classList.add('noscroll');
-    setTimeout(function () { $('#dClose').focus(); }, 60);
-  }
-  function closeDrawer() {
-    drawer.classList.remove('open');
-    drawer.setAttribute('aria-hidden', 'true');
-    document.body.classList.remove('noscroll');
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
-  }
-  $('#openCart').addEventListener('click', openDrawer);
-  $('#dClose').addEventListener('click', closeDrawer);
-  $('#dBackdrop').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', function (e) {
-    if (!drawer.classList.contains('open')) return;
-    if (e.key === 'Escape') { closeDrawer(); return; }
-    if (e.key === 'Tab') {
-      var f = Array.prototype.filter.call(
-        drawer.querySelectorAll('button:not([disabled]), input, textarea'),
-        function (x) { return x.offsetParent !== null; });
-      if (!f.length) return;
-      var first = f[0], last = f[f.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    }
-  });
-
-  function getType() {
-    var r = document.querySelector('input[name="otype"]:checked');
-    return r ? r.value : 'استلام من المطعم';
-  }
-  document.querySelectorAll('input[name="otype"]').forEach(function (r) {
-    r.addEventListener('change', function () {
-      var d = getType() === 'توصيل';
-      $('#fAddr').hidden = !d;
-      if (d) $('#fAddr').focus();
-      $('#err').textContent = '';
-    });
-  });
-
-  var clearArmed = false, clearTimer = 0;
-  $('#clearCart').addEventListener('click', function () {
-    var btn = this;
-    if (!clearArmed) {
-      clearArmed = true; btn.textContent = 'اضغط مرة أخرى للتأكيد';
-      clearTimer = setTimeout(function () { clearArmed = false; btn.textContent = 'تفريغ الطلب'; }, 3000);
-      return;
-    }
-    clearTimeout(clearTimer); clearArmed = false; btn.textContent = 'تفريغ الطلب';
-    Object.keys(cart).forEach(function (k) { delete cart[k]; renderQty(k); });
-    save(); refresh();
-  });
-
-  /* ---------- whatsapp message ---------- */
-  function buildMsg() {
-    var type = getType(), name = $('#fName').value.trim(), addr = $('#fAddr').value.trim(), note = $('#fNote').value.trim();
-    var L = ['طلب جديد من منيو مشويات الباشا', ''];
-    if (name) L.push('الاسم: ' + name);
-    L.push('نوع الطلب: ' + type);
-    if (type === 'توصيل') L.push('العنوان: ' + addr);
-    L.push('', 'الأصناف:');
-    var i = 0;
-    ORDER.forEach(function (k) {
-      var q = cart[k]; if (!q) return;
-      i++;
-      L.push(i + '- ' + REG[k].label + ' × ' + q + ' = ' + (q * REG[k].price) + ' جنيه');
-    });
-    L.push('', 'الإجمالي: ' + totals().t + ' جنيه');
-    if (type === 'توصيل') L.push('(بدون رسوم التوصيل)');
-    if (note) L.push('', 'ملاحظات: ' + note);
-    return L.join('\n');
-  }
-  window.__buildMsg = buildMsg; /* للاختبار فقط */
-
-  $('#sendWa').addEventListener('click', function () {
-    if (!totals().c) return;
-    var err = $('#err');
-    if (getType() === 'توصيل' && !$('#fAddr').value.trim()) {
-      err.textContent = 'من فضلك اكتب العنوان للتوصيل';
-      $('#fAddr').focus();
-      return;
-    }
-    err.textContent = '';
-    var url = 'https://wa.me/' + WA_NUMBER + '?text=' + encodeURIComponent(buildMsg());
-    var a = document.createElement('a');
-    a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-    document.body.appendChild(a); a.click(); a.remove();
-  });
-
-  /* ---------- reveal + price count-up ---------- */
-  function countUp(el) {
-    var to = +el.getAttribute('data-v');
-    if (reduce || !to) return;
-    var t0 = performance.now(), dur = 800;
-    el.textContent = '0';
-    (function step(t) {
-      var k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
-      el.textContent = Math.round(to * e);
-      if (k < 1) requestAnimationFrame(step); else el.textContent = to;
-    })(t0);
-  }
-  function setupReveal() {
-    var els = document.querySelectorAll('.reveal');
-    if (!('IntersectionObserver' in window)) {
-      els.forEach(function (e) { e.classList.add('in'); });
-      return;
-    }
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        en.target.classList.add('in');
-        en.target.querySelectorAll('.num').forEach(countUp);
-        io.unobserve(en.target);
-      });
-    }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
-    els.forEach(function (e) { io.observe(e); });
-  }
-
-  /* ---------- active section in nav ---------- */
-  function setupNav() {
-    var chips = {}, lockUntil = 0, current = null;
-    document.querySelectorAll('.chip').forEach(function (c) { chips[c.getAttribute('data-id')] = c; });
-
-    function activate(id) {
-      if (id === current) return;
-      current = id;
-      Object.keys(chips).forEach(function (k) {
-        var on = k === id;
-        chips[k].classList.toggle('active', on);
-        if (on) chips[k].setAttribute('aria-current', 'true'); else chips[k].removeAttribute('aria-current');
-      });
-      if (chips[id]) chips[id].scrollIntoView({ inline: 'center', block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    function itemsLabel(n) {
+        if (n === 1) return 'صنف واحد في السلة';
+        if (n === 2) return 'صنفين في السلة';
+        if (n <= 10) return n + ' أصناف في السلة';
+        return n + ' صنف في السلة';
     }
 
-    document.querySelectorAll('.chip').forEach(function (c) {
-      c.addEventListener('click', function () {
-        lockUntil = Date.now() + 900;
-        activate(c.getAttribute('data-id'));
-      });
-    });
+    function keyOf(name, size) { return name + '|' + (size || ''); }
 
-    if (!('IntersectionObserver' in window)) return;
-    var so = new IntersectionObserver(function (entries) {
-      if (Date.now() < lockUntil) return;
-      entries.forEach(function (en) { if (en.isIntersecting) activate(en.target.id); });
-    }, { rootMargin: '-45% 0px -50% 0px' });
-    document.querySelectorAll('.sec').forEach(function (s) { so.observe(s); });
+    /* ================= شرارات ونار ================= */
 
-    var hero = $('#top');
-    if (hero) new IntersectionObserver(function (en) {
-      if (en[0].isIntersecting && Date.now() >= lockUntil) {
-        current = null;
-        Object.keys(chips).forEach(function (k) { chips[k].classList.remove('active'); chips[k].removeAttribute('aria-current'); });
-      }
-    }, { threshold: 0.6 }).observe(hero);
-  }
-
-  /* ---------- scroll progress ---------- */
-  function setupProgress() {
-    var pbar = $('#progress'), main = $('#menu'), ticking = false;
-    function update() {
-      var r = main.getBoundingClientRect(), total = r.height - window.innerHeight;
-      var p = total > 0 ? Math.min(1, Math.max(0, -r.top / total)) : 0;
-      pbar.style.transform = 'scaleX(' + p + ')';
-      ticking = false;
+    function makeEmbers() {
+        var host = $('embers');
+        if (!host) return;
+        var html = '';
+        for (var i = 0; i < 16; i += 1) {
+            var r1 = Math.random(), r2 = Math.random(), r3 = Math.random(), r4 = Math.random();
+            html += '<span class="basha-ember" style="--x:' + (r1 * 96 + 2).toFixed(1) + '%;--sz:' +
+                (2 + r2 * 4).toFixed(1) + 'px;--dur:' + (6 + r3 * 7).toFixed(1) + 's;--delay:-' +
+                (r4 * 9).toFixed(1) + 's"></span>';
+        }
+        host.innerHTML = html;
     }
-    window.addEventListener('scroll', function () {
-      if (!ticking) { ticking = true; requestAnimationFrame(update); }
-    }, { passive: true });
-    update();
-  }
 
-  /* ---------- sparks (light canvas particles) ---------- */
-  function sparks(canvas, count) {
-    if (!canvas || reduce || !canvas.getContext) return;
-    var ctx = canvas.getContext('2d'), w = 0, h = 0, ps = [], raf = 0, visible = false;
+    function ripple(button, event) {
+        var box = button.getBoundingClientRect();
+        var size = Math.max(box.width, box.height);
+        var dot = document.createElement('span');
+        dot.className = 'basha-ripple';
+        dot.style.width = size + 'px';
+        dot.style.height = size + 'px';
+        dot.style.left = (event.clientX - box.left - size / 2) + 'px';
+        dot.style.top = (event.clientY - box.top - size / 2) + 'px';
+        button.appendChild(dot);
+        window.setTimeout(function () { if (dot.parentNode) { dot.parentNode.removeChild(dot); } }, 640);
+    }
 
-    function size() {
-      var dpr = Math.min(window.devicePixelRatio || 1, 2);
-      w = canvas.clientWidth; h = canvas.clientHeight;
-      canvas.width = w * dpr; canvas.height = h * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    function spark(button) {
+        var box = button.getBoundingClientRect();
+        for (var i = 0; i < 7; i += 1) {
+            var dot = document.createElement('span');
+            dot.className = 'basha-spark';
+            dot.style.left = (box.left + box.width / 2) + 'px';
+            dot.style.top = (box.top + box.height / 2) + 'px';
+            document.body.appendChild(dot);
+            var angle = (Math.PI * 2 * i) / 7 + Math.random();
+            var dist = 24 + Math.random() * 26;
+            var dx = Math.cos(angle) * dist;
+            var dy = Math.sin(angle) * dist;
+            var anim = dot.animate([
+                { transform: 'translate(-50%, -50%) scale(1)', opacity: 1 },
+                { transform: 'translate(calc(-50% + ' + dx + 'px), calc(-50% + ' + dy + 'px)) scale(0.2)', opacity: 0 }
+            ], { duration: 460 + Math.random() * 180, easing: 'cubic-bezier(.2,.7,.3,1)' });
+            anim.onfinish = (function (el) { return function () { if (el.parentNode) { el.parentNode.removeChild(el); } }; })(dot);
+        }
     }
-    function make(init) {
-      return {
-        x: Math.random() * w, y: init ? Math.random() * h : h + 10,
-        r: Math.random() * 1.5 + 0.5, vy: Math.random() * 0.55 + 0.25,
-        ph: Math.random() * 6.28, life: init ? Math.random() * 200 : 0,
-        max: 220 + Math.random() * 220, hue: 28 + Math.random() * 20
-      };
-    }
-    function init() { size(); ps = []; for (var i = 0; i < count; i++) ps.push(make(true)); }
-    function frame() {
-      if (!visible) return;
-      ctx.clearRect(0, 0, w, h);
-      for (var i = 0; i < ps.length; i++) {
-        var p = ps[i];
-        p.y -= p.vy; p.life++;
-        p.x += Math.sin(p.ph + p.life * 0.02) * 0.3;
-        if (p.life > p.max || p.y < -10) { ps[i] = make(false); continue; }
-        var a = Math.sin(Math.PI * p.life / p.max) * 0.85;
-        ctx.beginPath();
-        ctx.fillStyle = 'hsla(' + p.hue + ',100%,60%,' + a.toFixed(3) + ')';
-        ctx.arc(p.x, p.y, p.r, 0, 6.283);
-        ctx.fill();
-      }
-      raf = requestAnimationFrame(frame);
-    }
-    init();
-    window.addEventListener('resize', function () { size(); });
-    if ('IntersectionObserver' in window) {
-      new IntersectionObserver(function (en) {
-        var v = en[0].isIntersecting;
-        if (v && !visible) { visible = true; raf = requestAnimationFrame(frame); }
-        else if (!v) { visible = false; cancelAnimationFrame(raf); }
-      }).observe(canvas);
-    }
-  }
 
-  /* ---------- general whatsapp button ---------- */
-  function setupWhatsApp() {
-    var a = $('#waBtn');
-    if (a) a.href = 'https://wa.me/' + WA_NUMBER + '?text=' + encodeURIComponent('مرحبا مشويات الباشا، أريد الحجز / الطلب');
-  }
+    function fly(button) {
+        var bar = $('bar');
+        if (!bar || !button.animate) return;
+        var from = button.getBoundingClientRect();
+        var to = bar.getBoundingClientRect();
+        var chip = document.createElement('span');
+        chip.className = 'basha-fly';
+        chip.textContent = '+';
+        document.body.appendChild(chip);
+        var x0 = from.left + from.width / 2;
+        var y0 = from.top + from.height / 2;
+        var x1 = to.left + 24;
+        var y1 = to.top + to.height / 2;
+        var anim = chip.animate([
+            { transform: 'translate(' + x0 + 'px, ' + y0 + 'px) scale(1)', opacity: 1 },
+            { transform: 'translate(' + ((x0 + x1) / 2) + 'px, ' + (Math.min(y0, y1) - 46) + 'px) scale(1.18)', opacity: 1, offset: 0.55 },
+            { transform: 'translate(' + x1 + 'px, ' + y1 + 'px) scale(0.3)', opacity: 0 }
+        ], { duration: 560, easing: 'cubic-bezier(.35,.05,.3,1)' });
+        anim.onfinish = function () { if (chip.parentNode) { chip.parentNode.removeChild(chip); } };
+    }
 
-  /* ---------- go ---------- */
-  render();
-  load();
-  Object.keys(cart).forEach(renderQty);
-  refresh();
-  setupReveal();
-  setupNav();
-  setupProgress();
-  setupWhatsApp();
-  var small = window.matchMedia && matchMedia('(max-width: 640px)').matches;
-  sparks($('#sparks-hero'), small ? 20 : 36);
-  sparks($('#sparks-foot'), small ? 12 : 22);
+    function bump() {
+        var bar = $('bar');
+        if (!bar) return;
+        bar.classList.remove('is-bump');
+        void bar.offsetWidth;
+        bar.classList.add('is-bump');
+        window.setTimeout(function () { bar.classList.remove('is-bump'); }, 500);
+    }
+
+    /* ================= عدّاد الإجمالي ================= */
+
+    var shownTotal = 0;
+    var totalRaf = 0;
+
+    function animateTotal(to) {
+        var from = shownTotal;
+        if (from === to) return;
+        if (totalRaf) { cancelAnimationFrame(totalRaf); }
+        var t0 = performance.now();
+        function tick(now) {
+            var t = Math.min(1, (now - t0) / 420);
+            var eased = 1 - Math.pow(1 - t, 3);
+            shownTotal = Math.round(from + (to - from) * eased);
+            $('bar-total').textContent = fmt(shownTotal);
+            if (t < 1) { totalRaf = requestAnimationFrame(tick); } else { shownTotal = to; $('bar-total').textContent = fmt(to); }
+        }
+        totalRaf = requestAnimationFrame(tick);
+    }
+
+    /* ================= رسم المنيو ================= */
+
+    function renderTabs() {
+        var host = $('tabs');
+        var html = '';
+        MENU.forEach(function (c) {
+            html += '<button type="button" class="basha-tab' + (c.id === state.active ? ' is-on' : '') +
+                '" data-cat="' + c.id + '" aria-pressed="' + (c.id === state.active) + '">' + c.title + '</button>';
+        });
+        host.innerHTML = html;
+    }
+
+    function buyButton(item, price, size) {
+        var key = keyOf(item.n, size);
+        var qty = state.cart[key] ? state.cart[key].qty : 0;
+        var label = size || 'أضف';
+        return '<button type="button" class="basha-buy' + (qty ? ' is-in' : '') + '"' +
+            ' data-name="' + item.n.replace(/"/g, '&quot;') + '"' +
+            ' data-price="' + price + '"' +
+            (size ? ' data-size="' + size.replace(/"/g, '&quot;') + '"' : '') +
+            ' aria-label="أضف ' + item.n + (size ? ' ' + size : '') + ' بـ ' + price + ' جنيه">' +
+            '<span class="basha-buy-plus" aria-hidden="true">+</span>' +
+            '<span class="basha-buy-txt"><span class="basha-buy-size">' + label + '</span>' +
+            '<span class="basha-buy-price">' + price + '</span></span>' +
+            '<span class="basha-buy-qty">' + (qty ? '×' + qty : '') + '</span>' +
+            '</button>';
+    }
+
+    function renderCategory() {
+        var cat = null;
+        for (var i = 0; i < MENU.length; i += 1) { if (MENU[i].id === state.active) { cat = MENU[i]; } }
+        if (!cat) { cat = MENU[0]; }
+
+        $('sec-title').textContent = cat.title;
+        var note = $('sec-note');
+        if (cat.note) { note.textContent = cat.note; note.hidden = false; } else { note.hidden = true; }
+
+        var head = $('sec-head');
+        head.style.animation = 'none';
+        void head.offsetWidth;
+        head.style.animation = '';
+
+        var body = $('sec-body');
+        var compact = cat.id === 'extras';
+        var html = '';
+
+        if (compact) {
+            html = '<ul class="basha-compact">';
+            cat.items.forEach(function (item) {
+                html += '<li><span class="basha-compact-name">' + item.n + '</span>' + buyButton(item, item.p || 0) + '</li>';
+            });
+            html += '</ul>';
+        } else {
+            html = '<ul class="basha-items">';
+            cat.items.forEach(function (item, index) {
+                html += '<li class="basha-item" style="--d:' + (index * 26) + 'ms">' +
+                    '<span class="basha-glare" aria-hidden="true"></span>' +
+                    '<div class="basha-item-head"><h3>' + item.n + '</h3>' +
+                    (item.badge ? '<span class="basha-serves">' + item.badge + '</span>' : '') +
+                    '</div>' +
+                    (item.d ? '<p class="basha-desc">' + item.d + '</p>' : '') +
+                    '<div class="basha-prices">';
+                if (item.s) {
+                    item.s.forEach(function (pair) { html += buyButton(item, pair[1], pair[0]); });
+                } else {
+                    html += buyButton(item, item.p || 0);
+                }
+                html += '</div></li>';
+            });
+            html += '</ul>';
+        }
+
+        body.innerHTML = html;
+    }
+
+    /* ================= السلة ================= */
+
+    function lines() {
+        return Object.keys(state.cart).map(function (k) { return state.cart[k]; });
+    }
+
+    function totals() {
+        var count = 0;
+        var total = 0;
+        lines().forEach(function (l) { count += l.qty; total += l.qty * l.price; });
+        return { count: count, total: total };
+    }
+
+    function waHref() {
+        var text = 'طلب من منيو مشويات الباشا:\n\n' + lines().map(function (l) {
+            return '• ' + l.name + (l.size ? ' (' + l.size + ')' : '') + ' × ' + l.qty + ' = ' + fmt(l.price * l.qty) + ' ج.م';
+        }).join('\n') + '\n\nالإجمالي: ' + fmt(totals().total) + ' ج.م';
+        return 'https://wa.me/' + WHATSAPP + '?text=' + encodeURIComponent(text);
+    }
+
+    function renderCart() {
+        var cart = $('cart');
+        var list = lines();
+        var t = totals();
+
+        $('bar-count').textContent = t.count ? itemsLabel(t.count) : 'السلة فاضية';
+        animateTotal(t.total);
+
+        var order = $('bar-order');
+        if (t.count) {
+            order.classList.remove('is-off');
+            order.setAttribute('href', waHref());
+        } else {
+            order.classList.add('is-off');
+            order.setAttribute('href', '#');
+        }
+
+        if (!list.length) {
+            cart.hidden = true;
+            $('lines').innerHTML = '';
+            return;
+        }
+
+        cart.hidden = false;
+        $('lines').innerHTML = list.map(function (l) {
+            return '<li><div class="basha-line-name"><span>' + l.name + (l.size ? ' — ' + l.size : '') + '</span>' +
+                '<span class="basha-line-price">' + fmt(l.price * l.qty) + ' ج.م</span></div>' +
+                '<div class="basha-stepper">' +
+                '<button type="button" data-step="-1" data-key="' + l.key + '" aria-label="قلل ' + l.name + '">−</button>' +
+                '<span>' + l.qty + '</span>' +
+                '<button type="button" data-step="1" data-key="' + l.key + '" aria-label="زود ' + l.name + '">+</button>' +
+                '</div></li>';
+        }).join('');
+    }
+
+    /* يحدّث أزرار الصنف نفسه من غير ما يعيد رسم الصفحة كلها */
+    function syncButtons() {
+        var buttons = document.querySelectorAll('.basha-buy[data-name]');
+        Array.prototype.forEach.call(buttons, function (btn) {
+            var key = keyOf(btn.getAttribute('data-name'), btn.getAttribute('data-size') || undefined);
+            var qty = state.cart[key] ? state.cart[key].qty : 0;
+            btn.classList.toggle('is-in', qty > 0);
+            var chip = btn.querySelector('.basha-buy-qty');
+            if (chip) { chip.textContent = qty ? '×' + qty : ''; }
+        });
+    }
+
+    function add(btn, event) {
+        var name = btn.getAttribute('data-name');
+        var size = btn.getAttribute('data-size') || undefined;
+        var price = Number(btn.getAttribute('data-price'));
+        var key = keyOf(name, size);
+        var line = state.cart[key];
+        if (line) { line.qty += 1; } else { state.cart[key] = { key: key, name: name, size: size, price: price, qty: 1 }; }
+
+        if (event) { ripple(btn, event); }
+        spark(btn);
+        fly(btn);
+        Sound.add();
+        bump();
+        syncButtons();
+        renderCart();
+    }
+
+    function step(key, delta) {
+        var line = state.cart[key];
+        if (!line) return;
+        line.qty += delta;
+        if (line.qty <= 0) { delete state.cart[key]; }
+        if (delta > 0) { Sound.add(); } else { Sound.remove(); }
+        bump();
+        syncButtons();
+        renderCart();
+    }
+
+    /* ================= الأحداث ================= */
+
+    function wire() {
+        $('tabs').addEventListener('click', function (event) {
+            var tab = event.target.closest('.basha-tab');
+            if (!tab) return;
+            var id = tab.getAttribute('data-cat');
+            if (id === state.active) return;
+            state.active = id;
+            Array.prototype.forEach.call(document.querySelectorAll('.basha-tab'), function (el) {
+                var on = el.getAttribute('data-cat') === id;
+                el.classList.toggle('is-on', on);
+                el.setAttribute('aria-pressed', String(on));
+            });
+            Sound.tab();
+            renderCategory();
+        });
+
+        $('sec-body').addEventListener('click', function (event) {
+            var btn = event.target.closest('.basha-buy');
+            if (!btn) return;
+            add(btn, event);
+        });
+
+        $('lines').addEventListener('click', function (event) {
+            var btn = event.target.closest('button[data-step]');
+            if (!btn) return;
+            step(btn.getAttribute('data-key'), Number(btn.getAttribute('data-step')));
+        });
+
+        $('clear').addEventListener('click', function () {
+            state.cart = {};
+            Sound.remove();
+            syncButtons();
+            renderCart();
+        });
+
+        $('bar-order').addEventListener('click', function (event) {
+            if (this.classList.contains('is-off')) { event.preventDefault(); return; }
+            Sound.order();
+        });
+
+        /* ميل الكارت مع حركة الماوس + الإضاءة اللي تتبع المؤشر */
+        $('sec-body').addEventListener('pointermove', function (event) {
+            if (event.pointerType === 'touch') return;
+            var card = event.target.closest('.basha-item');
+            if (!card) return;
+            var box = card.getBoundingClientRect();
+            var px = (event.clientX - box.left) / box.width;
+            var py = (event.clientY - box.top) / box.height;
+            card.style.setProperty('--mx', (event.clientX - box.left) + 'px');
+            card.style.setProperty('--my', (event.clientY - box.top) + 'px');
+            card.style.setProperty('--rx', ((0.5 - py) * 5).toFixed(2) + 'deg');
+            card.style.setProperty('--ry', ((px - 0.5) * 5).toFixed(2) + 'deg');
+        });
+
+        $('sec-body').addEventListener('pointerleave', function (event) {
+            var card = event.target.closest ? event.target.closest('.basha-item') : null;
+            if (!card) return;
+            card.style.setProperty('--rx', '0deg');
+            card.style.setProperty('--ry', '0deg');
+        }, true);
+
+        /* زرار الصوت */
+        var soundBtn = $('sound');
+        var stored = null;
+        try { stored = window.localStorage.getItem('basha-sound'); } catch (e) { stored = null; }
+        var muted = stored === 'off';
+        Sound.setMuted(muted);
+        paintSound(muted);
+        soundBtn.addEventListener('click', function () {
+            muted = !muted;
+            Sound.setMuted(muted);
+            paintSound(muted);
+            try { window.localStorage.setItem('basha-sound', muted ? 'off' : 'on'); } catch (e) { /* متجاهل */ }
+            if (!muted) { Sound.tab(); }
+        });
+    }
+
+    function paintSound(muted) {
+        var btn = $('sound');
+        btn.classList.toggle('is-off', muted);
+        btn.classList.toggle('is-on', !muted);
+        btn.setAttribute('aria-pressed', String(!muted));
+        btn.setAttribute('aria-label', muted ? 'تشغيل الأصوات' : 'كتم الأصوات');
+    }
+
+    /* ================= تشغيل ================= */
+
+    if (!MENU.length) { return; }
+
+    document.getElementById('wa-top').setAttribute('href', 'https://wa.me/' + WHATSAPP);
+    $('wa-num').textContent = WHATSAPP.replace(/^20/, '0');
+
+    makeEmbers();
+    renderTabs();
+    renderCategory();
+    renderCart();
+    wire();
 })();
